@@ -127,7 +127,7 @@ def test_failed_jobs_log_and_commit():
                                     "failed_steps": ["stage test (script_failure)"]}]
     assert "TimeoutError" in gl.job_log(9001)
     assert gl.commit("abc1234def") == {"sha": "abc1234", "message": "docs: clarify the probe schedule", "author": "Dev",
-                                       "files": ["docs/CHANGELOG.md", "README.md"]}
+                                       "author_login": "", "files": ["docs/CHANGELOG.md", "README.md"]}
 
 
 def test_retry_uses_gitlabs_own_counter():

@@ -3,10 +3,13 @@ failed jobs and open issues. Needs a token with `actions: write` and `issues: wr
 (the workflow GITHUB_TOKEN, a fine-grained PAT, or `gh auth token`)."""
 from __future__ import annotations
 
+import re
 import time
 from datetime import datetime, timedelta, timezone
 
 import requests
+
+GITHUB_LOGIN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 
 
 class GitHubActions:
@@ -53,8 +56,9 @@ class GitHubActions:
 
     def commit(self, sha: str) -> dict:
         c = self._req("GET", f"/commits/{sha}").json()
+        login = (c.get("author") or {}).get("login") or ""     # the GitHub account, when the email maps to one
         return {"sha": sha[:7], "message": c["commit"]["message"].splitlines()[0],
-                "author": (c.get("author") or {}).get("login") or c["commit"]["author"]["name"],
+                "author": login or c["commit"]["author"]["name"], "author_login": login,
                 "files": [f["filename"] for f in c.get("files", [])][:50]}
 
     # ---------------- actions ----------------
@@ -75,11 +79,30 @@ class GitHubActions:
         self._req("POST", f"/actions/workflows/{self.workflow}/dispatches", json={"ref": ref, "inputs": inputs or {}})
 
     # ---------------- escalation ----------------
-    def open_issue(self, title: str, body: str, labels: list[str]) -> str:
+    def open_issue(self, title: str, body: str, labels: list[str], assignees: list[str] | None = None) -> str:
+        """Open an issue (or comment on the open one with the same title) and assign it to `assignees`
+        that GitHub accepts for this repository. Assignment never blocks the escalation itself."""
+        who = [a for a in (assignees or []) if self.assignable(a)]
+        to = f" (assigned to {', '.join(who)})" if who else ""
         existing = self._req("GET", "/issues", params={"state": "open", "labels": ",".join(labels), "per_page": 50}).json()
         for i in existing:
             if i["title"] == title:
                 self._req("POST", f"/issues/{i['number']}/comments", json={"body": body})
-                return f"commented on existing issue #{i['number']}: {i['html_url']}"
-        i = self._req("POST", "/issues", json={"title": title, "body": body, "labels": labels}).json()
-        return f"opened issue #{i['number']}: {i['html_url']}"
+                if who:
+                    try:
+                        self._req("POST", f"/issues/{i['number']}/assignees", json={"assignees": who})
+                    except requests.RequestException:
+                        to = ""
+                return f"commented on existing issue #{i['number']}: {i['html_url']}{to}"
+        i = self._req("POST", "/issues", json={"title": title, "body": body, "labels": labels,
+                                                **({"assignees": who} if who else {})}).json()
+        return f"opened issue #{i['number']}: {i['html_url']}{to}"
+
+    def assignable(self, login: str) -> bool:
+        """True only for a well-formed login that GitHub says can be assigned in this repo (HTTP 204)."""
+        if not GITHUB_LOGIN.match(login or ""):
+            return False
+        try:
+            return self.http.request("GET", f"{self.base}/assignees/{login}", timeout=30).status_code == 204
+        except requests.RequestException:
+            return False

@@ -110,10 +110,11 @@ Built on top of the reference agent (details, design reasons and limits: [docs/C
 | Guard checks parameter types and formats (no injected run ids / paths) | automatic |
 | Slack approval: ✅ approves, ❌ declines, "no" wins, timeout or Slack down = no; approver recorded | `APPROVAL_CHANNEL=slack` |
 | Escalations written to the audit trail (time to owner becomes measurable) | automatic |
+| Issues assigned to the commit author, read from GitHub (never the owner the model names) | automatic |
 | Success-criteria report (MTTR, auto-resolution, compliance, unauthorized actions, time to owner) | `python -m heal report --out runtime/report.md` |
 | GitLab CI adapter on the same CIProvider port; guard and workflow unchanged | `CI_PROVIDER=gitlab` |
 | Redaction of newer secret formats (OpenAI `sk-proj-`, Slack, GitLab, private keys, URL credentials) | automatic |
-| 59 more offline tests (76 in total) | `pytest tests` |
+| 65 more offline tests (82 in total) | `pytest tests` |
 
 ## Adding another tool (GitLab CI, Azure DevOps, Flux, Dagster, ...)
 

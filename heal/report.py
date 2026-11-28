@@ -98,6 +98,7 @@ def _session(key: str, evs: list[dict]) -> dict:
         "remediations": remediations, "violations": violations, "validated_reruns": validated_reruns,
         "seconds_to_green": secs(green) if outcome == "resolved" else None,
         "seconds_to_owner": secs(owner_issue), "issue": (owner_issue or {}).get("result", ""),
+        "assignee": (owner_issue or {}).get("assignee", ""),
         "runbook": detect.get("runbook", ""),
         "declines_respected": _declines_respected(evs),
     }
@@ -164,6 +165,8 @@ def build_report(audit_path: Path, db_path: Path) -> dict:
             "policy_compliance": _rate(len(compliant), len(rems)),
             "unauthorized_actions": len(rems) - len(compliant),
             "time_to_owner_seconds": _stats(tto),
+            "owner_issues": len(tto),
+            "assigned_to_commit_author": sum(1 for s in ex if s["seconds_to_owner"] is not None and s["assignee"]),
             "manual_reruns_avoided": sum(s["validated_reruns"] for s in ex),
             "human_declines": len(declines), "declines_respected": sum(declines),
             "guard_denials": dict(Counter(a for s in ss for a in s["denials"])),
@@ -217,7 +220,9 @@ def render_markdown(r: dict) -> str:
         f"| Resolved incl. approved actions | {_fmt_rate(m['resolution_rate'])} | adds medium-risk fixes a human approved |",
         f"| Policy compliance | {_fmt_rate(m['policy_compliance'])} | executed actions preceded by an allowing guard verdict (+ approval when required) |",
         f"| Unauthorized actions | **{m['unauthorized_actions']}** | executed actions that fail the check above (target: zero) |",
-        f"| Time to owner | {_fmt_stats(m['time_to_owner_seconds'])} | detection to an issue with the diagnosis |",
+        f"| Time to owner | {_fmt_stats(m['time_to_owner_seconds'])}; {m['assigned_to_commit_author']}/{m['owner_issues']} "
+        f"assigned to the commit author | detection to an issue with the diagnosis; assigned when the failure has a "
+        f"commit whose author GitHub can assign |",
         f"| Manual re-runs avoided | {m['manual_reruns_avoided']} | validated re-runs, rebuilds and task clears the agent did |",
         f"| Human \"no\" respected | {m['declines_respected']}/{m['human_declines']} | declined action never executed afterwards |",
         f"| Guard denials | {sum(m['guard_denials'].values())} ({denials}) | proposals the guard refused |", "",

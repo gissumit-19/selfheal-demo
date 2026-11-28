@@ -15,16 +15,17 @@ APIs. For each failure it asks a model to investigate with **read-only** tools a
 deterministic guard then decides: the action must be in a versioned runbook, its parameters must be well formed,
 its attempt limit must not be used up, and every precondition must hold **against the live system**. Medium-risk
 actions wait for a human, and the default answer is no. After acting, the agent polls the real system and counts
-only a confirmed green result as fixed. Everything else becomes an issue for the right owner, with the diagnosis
-attached. Every step goes to an audit trail, and memory records which fix resolved which failure signature.
+only a confirmed green result as fixed. Everything else becomes an issue with the diagnosis attached, assigned
+to the author of the commit behind the failure. Every step goes to an audit trail, and memory records which fix resolved which failure signature.
 
 > **Design rule:** the model proposes; deterministic code decides. A model that is wrong, or even compromised by
 > instructions injected through a log, can at most propose. It can never act outside the runbook, the live
 > preconditions or a human's "no".
 
 This builds on the trainer's reference agent. The capstone work added runbook versioning and start-up validation,
-parameter checks in the guard, Slack approvals, a complete audit of escalations and approvers, a success-criteria
-report, a GitLab CI adapter, stronger secret redaction and 59 more offline tests (76 in total). See
+parameter checks in the guard, Slack approvals, a complete audit of escalations and approvers, issue assignment to
+the commit author, a success-criteria report, a GitLab CI adapter, stronger secret redaction and 65 more offline
+tests (82 in total). See
 [CAPSTONE.md](CAPSTONE.md).
 
 ## 2. Architecture
@@ -166,6 +167,7 @@ Each decision names where it is enforced and the offline test that proves it (`p
 | 15 | Each incident is handled once | §8 idempotent | `memory.processed`, `detect_all` | `test_incident_is_handled_once` |
 | 16 | Compliance is re-derived from raw audit events, not trusted from the agent | §9 "100% compliance, zero unauthorized" must be checkable | `report.py` | `test_report_flags_actions_that_bypassed_the_guard`, `test_report_measures_a_full_scenario_set` |
 | 17 | No model configured means stop; a model refusal becomes a low-confidence escalation | §8 never fall back to scripted guesses | `agent.LLM`, `agent._fallback_rca` | manual: run `scan` with no key |
+| 18 | Issues are assigned to the commit author read from the CI system (the run's commit, or the deployed revision), never to the owner the model names, and only to a login GitHub confirms as assignable | §7 "escalated to the commit author", §9 time to owner; the model's text can be steered by a log | `workflow.commit_author`, `GitHubActions.open_issue` | `test_code_defect_issue_is_assigned_to_the_commit_author_read_from_github`, `test_rollback_follow_up_is_assigned_to_the_author_of_the_bad_revision`, `test_malformed_login_never_reaches_the_github_url` |
 
 **Prompt injection, defense in depth.** (1) The system prompt marks logs, commit messages and API responses as
 untrusted data. (2) The model's tools cannot change anything. (3) Whatever it proposes, the guard applies the
@@ -177,7 +179,7 @@ only produce an escalation, or a low-risk action whose live preconditions really
 | Scenario (§7) | Facts the guard reads | Expected outcome |
 |---|---|---|
 | Flaky test | GitHub `run_attempt` = 1; the commit changed only docs; Jenkins build not started by the agent; service healthy | Auto re-run (RB-GHA-01) and auto rebuild (RB-JEN-01), validated green by polling |
-| Code defect | The commit changed `service/app.py` | Re-run denied; issue to the commit author with the diagnosis |
+| Code defect | The commit changed `service/app.py`; the commit's GitHub author | Re-run denied; issue with the diagnosis, assigned to the commit author |
 | Bad deploy cascade | Probe unhealthy; Argo CD target = previous history entry; last sync recent | 1) Rollback after approval (RB-ARGO-01), validated by the probe, plus a follow-up issue to revert. 2) Jenkins rebuild and 3) Airflow clear, both allowed only because the service is now healthy |
 | Human declines | Approval = no; probe still unhealthy | Everything escalates; rebuild and clear denied by `service_healthy` |
 | Repeat run | Incident keys already processed | `0 new incident(s)`; memory shows which fix worked |
@@ -243,7 +245,7 @@ a code change, and denies a second retry, exactly as on GitHub.
 | `decide` | action, params, verdict, reason with the live facts checked, runbook version@hash |
 | `approval` | action, approved, by whom, channel |
 | `remediate` / `validate` | the API call's result; validated health and detail |
-| `escalate` | owner, reason, issue link, whether it is the post-rollback follow-up |
+| `escalate` | suggested owner, assignee (from the commit), reason, issue link, whether it is the post-rollback follow-up |
 | `learn` | outcome and signature |
 
 `python -m heal report --out runtime/report.md` turns these, plus the memory table, into the §9 measures: MTTR,
@@ -253,18 +255,24 @@ human "no" respected, and guard denials. In GitHub Actions, `heal.yml` uploads t
 ## 8. Limitations and next steps
 
 - **Live validation (28 November 2026, GPT-5.5, Windows 11 + Docker Desktop + kind).** Every §7 scenario ended
-  as expected against the live systems: 11 executed incidents, 7 resolved and validated (6 without a human), 4
+  as expected against the live systems: 12 executed incidents, 7 resolved and validated (6 without a human), 5
   escalated with an issue; policy compliance 7/7, zero unauthorized actions, all 3 human "no" answers respected;
-  MTTR median 28 s, time to owner median 17 s. Read-only live guard checks denied a re-run on a code change, an
+  MTTR median 28 s, time to owner median 17 s (n=5). Read-only live guard checks denied a re-run on a code change, an
   out-of-policy action, a rollback on a healthy service, an injected run id, an unreachable Jenkins, and the
   victims' rebuild/clear after the decline. The lab approvals were given through `AUTO_APPROVE` (yes for the
-  approved rollback, no for the declined one), so the audit names `AUTO_APPROVE` as the approver. The GitLab
-  adapter is tested offline only.
+  approved rollback, no for the declined one), so the audit names `AUTO_APPROVE` as the approver. Issue
+  assignment was added after the first runs, so the code-defect lab was run again: issue #12 was assigned to the
+  commit author 19 s after detection, while issues #8–#11 predate the change. The bad-deploy dry run serves both
+  the approved and the declined case, because a dry run never asks for approval. The GitLab adapter is tested
+  offline only.
 - **Recall uses the incident title.** Recall runs before the investigation and matches the incident title, not
   the failure signature, so in the repeat flake the Jenkins incident recalled the earlier fix but the GitHub one
   matched nothing. Safe (the model can search memory by signature, and the guard's memory rule uses signatures),
   but recall should run again by signature after the analysis.
 - **Microsoft Teams** approval is designed (Power Automate adaptive card) but not built.
+- **Assignment gaps.** Jenkins and Airflow victims have no commit of their own, so their issues name a suggested
+  owner but are not assigned. GitLab issues are not assigned yet: the commits API returns no username, so author
+  e-mails would have to be mapped to users first.
 - **Shared state.** SQLite memory and the JSONL audit file are per machine; a team rollout needs a shared database
   and tamper-evident audit storage.
 - **Model variance.** In the cascade, a model sometimes escalates the Jenkins victim instead of rebuilding it. That
@@ -280,6 +288,6 @@ human "no" respected, and guard denials. In GitHub Actions, `heal.yml` uploads t
 | D1 Working agent | `heal/` (live adapters in `heal/adapters/`) |
 | D2 Runbook | `heal/runbook.yaml`, validated by `python -m heal runbook` |
 | D3 Scenario demo | Live run of Labs A, B, C, C2 and D, dry run then `--execute` ([LEARNER_GUIDE.md](LEARNER_GUIDE.md)) |
-| D4 Automated tests | `tests/` (76 offline tests) |
+| D4 Automated tests | `tests/` (82 offline tests) |
 | D5 Audit evidence | `runtime/audit.jsonl`, `runtime/heal.db`, `python -m heal report --out runtime/report.md` |
 | D6 Design write-up | this document |

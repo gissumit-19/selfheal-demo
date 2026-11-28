@@ -9,11 +9,11 @@ hardens the guard where a mistake would weaken safety without anyone noticing.
 | 1 | Versioned runbook, validated at start-up | §8 "allow-list only", "versioned runbook"; platform teams edit config, not code | `heal/runbook.yaml`, `heal/policy.py` |
 | 2 | Parameter type and format checks in the guard | §8 live preconditions; §3.5 injected or invented actions | `heal/policy.py` |
 | 3 | Slack approval with a default of "no" | §8 "approvals can be connected to Slack or Microsoft Teams" | `heal/approval.py` |
-| 4 | Escalations and approver identity in the audit trail | §6 objective 7, §9 "time to owner" | `heal/workflow.py` |
+| 4 | Escalations and approver identity in the audit trail; issues assigned to the commit author | §6 objectives 6–7, §7 code defect, §9 "time to owner" | `heal/workflow.py`, `heal/adapters/github_actions.py` |
 | 5 | Success-criteria report | §9 success criteria, D5 audit evidence | `heal/report.py` |
 | 6 | GitLab CI adapter | §6 objective 8 (pluggable adapters), D6 "how a new tool would be added" | `heal/adapters/gitlab_ci.py` |
 | 7 | Redaction of newer secret formats | §8 data protection | `heal/redact.py` |
-| 8 | 59 new offline tests (76 in total) | D4 | `tests/test_capstone_safety.py`, `tests/test_gitlab_adapter.py` |
+| 8 | 65 new offline tests (82 in total) | D4 | `tests/test_capstone_safety.py`, `tests/test_gitlab_adapter.py` |
 
 ## 1. Versioned runbook, validated at start-up
 
@@ -65,8 +65,17 @@ and `reactions:read`, install it, copy the `xoxb-` token into `SLACK_BOT_TOKEN`,
 ## 4. Audit trail completeness
 
 The reference recorded the decision and action but not the escalation itself. The workflow now writes an
-`escalate` event (owner, reason, the issue link, and whether it is the post-rollback follow-up), and `approval`
-events include the action, who answered and through which channel.
+`escalate` event (owner, assignee, reason, the issue link, and whether it is the post-rollback follow-up), and
+`approval` events include the action, who answered and through which channel.
+
+**Issues go to the commit author.** The reference only named a "suggested owner" in the issue text, and that name
+is written by the model, so a log or commit message could steer it. The workflow now reads the commit behind the
+incident from GitHub itself (the run's commit for a CI failure, the deployed revision for a bad deploy and its
+follow-up) and assigns the issue to that commit's GitHub account. The adapter only assigns a well-formed login
+that GitHub confirms as assignable (`GET /repos/:repo/assignees/:login` = 204), and a failed assignment never stops
+the escalation. Jenkins and Airflow victims have no commit of their own, so their issues are not assigned. GitLab
+issues are not assigned yet, because GitLab's commits API returns no username. The §9 report shows how many owner
+issues were assigned.
 
 ## 5. Success-criteria report
 
@@ -98,7 +107,7 @@ historical names (`github` source, `gha_*` tool and action names), which is a na
 ## Running it
 
 ```
-pytest tests                      76 offline tests, no network
+pytest tests                      82 offline tests, no network
 python -m heal runbook            validate the runbook and print the allow-list
 python -m heal doctor             now also shows the runbook version
 python -m heal report --out runtime/report.md

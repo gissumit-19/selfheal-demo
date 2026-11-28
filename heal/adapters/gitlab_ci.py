@@ -86,7 +86,8 @@ class GitLabCI:
         c = self._req("GET", f"/repository/commits/{sha}").json()
         diff = self._req("GET", f"/repository/commits/{sha}/diff", params={"per_page": 100}).json()
         return {"sha": sha[:7], "message": (c.get("title") or c.get("message", "")).splitlines()[0] if (c.get("title") or c.get("message")) else "",
-                "author": c.get("author_name", ""), "files": [d.get("new_path") or d.get("old_path") for d in diff][:50]}
+                "author": c.get("author_name", ""), "author_login": "",  # GitLab commits carry no username
+                "files": [d.get("new_path") or d.get("old_path") for d in diff][:50]}
 
     # ---------------- actions ----------------
     def rerun_failed_jobs(self, run_id: int) -> str:
@@ -103,7 +104,9 @@ class GitLabCI:
         return {**self.run(run_id), "conclusion": "timed_out_waiting"}
 
     # ---------------- escalation ----------------
-    def open_issue(self, title: str, body: str, labels: list[str]) -> str:
+    def open_issue(self, title: str, body: str, labels: list[str], assignees: list[str] | None = None) -> str:
+        # assignees: not used yet. commit() cannot name a GitLab user (no username in the commits API), so the
+        # workflow never passes one here; mapping author e-mails to users is the next step (see docs/DESIGN.md).
         existing = self._req("GET", "/issues", params={"state": "opened", "labels": ",".join(labels), "search": title,
                                                         "in": "title", "per_page": 50}).json()
         for i in existing:

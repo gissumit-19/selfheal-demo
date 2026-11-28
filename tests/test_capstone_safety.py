@@ -30,7 +30,7 @@ class FakeGitHub:
 
     def __init__(self, files=("docs/CHANGELOG.md",), attempt=1, rerun_result="success"):
         self.files, self.attempt, self.rerun_result = list(files), attempt, rerun_result
-        self.reruns, self.issues = 0, []
+        self.reruns, self.issues, self.assigned, self.commits_read = 0, [], [], []
 
     def failed_runs(self, since_hours):
         return [{"run_id": 101, "run_attempt": self.attempt, "workflow": "ci", "branch": "main", "sha": "abc1234def",
@@ -44,7 +44,8 @@ class FakeGitHub:
                 "conclusion": "failure", "workflow": "ci", "branch": "main", "url": "u"}
 
     def commit(self, sha):
-        return {"sha": sha[:7], "message": "m", "author": "dev", "files": self.files}
+        self.commits_read.append(sha)
+        return {"sha": sha[:7], "message": "m", "author": "dev-login", "author_login": "dev-login", "files": self.files}
 
     def rerun_failed_jobs(self, run_id):
         self.reruns += 1
@@ -53,9 +54,11 @@ class FakeGitHub:
     def wait_for_run(self, run_id, min_attempt, timeout):
         return {"run_attempt": min_attempt, "conclusion": self.rerun_result}
 
-    def open_issue(self, title, body, labels):
+    def open_issue(self, title, body, labels, assignees=None):
         self.issues.append((title, body))
-        return f"opened issue #{len(self.issues)}: https://github.com/x/y/issues/{len(self.issues)}"
+        self.assigned.append(list(assignees or []))
+        to = f" (assigned to {', '.join(assignees)})" if assignees else ""
+        return f"opened issue #{len(self.issues)}: https://github.com/x/y/issues/{len(self.issues)}{to}"
 
 
 class FakeService:
@@ -134,7 +137,8 @@ def _no_execution(monkeypatch):
     monkeypatch.setattr(actions, "execute", boom)
 
 
-GH_INC = Incident(key="github:101:1", source="github", ref="101", title="ci failed", evidence="e")
+GH_INC = Incident(key="github:101:1", source="github", ref="101", title="ci failed", evidence="e",
+                  facts={"run": {"run_id": 101, "sha": "abc1234def"}})
 DEPLOY_INC = Incident(key="deploy:traffic-api:bbbbbbb", source="deploy", ref="bbbbbbb", title="traffic-api 1.1.0 breaches smoke budget", evidence="e")
 
 
@@ -396,6 +400,102 @@ def test_code_change_is_escalated_to_the_author_with_diagnosis(ctx, monkeypatch)
     assert esc["follow_up"] is False and "opened issue" in esc["result"]
 
 
+def test_code_defect_issue_is_assigned_to_the_commit_author_read_from_github(ctx, monkeypatch):
+    """The model's 'owner' is text it wrote (a log can steer it); the assignee comes from the commit itself."""
+    ctx.github.files = ["service/app.py"]
+    _no_execution(monkeypatch)
+    rca = {**_rca("gha_rerun_failed_jobs", category="code_bug", signature="AssertionError in test_to_mps", run_id=101),
+           "owner": "someone-else"}
+    monkeypatch.setattr(workflow, "investigate", lambda *a, **k: rca)
+    assert workflow.handle(ctx, None, GH_INC, execute=True) == "escalated"
+    assert ctx.github.commits_read[-1] == "abc1234def" and ctx.github.assigned == [["dev-login"]]
+    assert "Commit author (from the CI system):** dev-login" in ctx.github.issues[0][1]
+    esc = next(e for e in _audit(ctx) if e["step"] == "escalate")
+    assert esc["assignee"] == "dev-login" and esc["owner"] == "someone-else"
+
+
+def test_rollback_follow_up_is_assigned_to_the_author_of_the_bad_revision(ctx, monkeypatch):
+    ctx.service.healthy = False
+    monkeypatch.setattr(approval, "ask", lambda s: Approval(True, "terminal:alice", "terminal"))
+    monkeypatch.setattr(workflow, "investigate", lambda *a, **k: _rca("argocd_rollback", category="deploy_regression",
+                                                                      signature="HTTP 500 in bulk_get", history_id=1))
+    assert workflow.handle(ctx, None, DEPLOY_INC, execute=True) == "resolved"
+    assert ctx.github.commits_read == ["bbbbbbb"] and ctx.github.assigned == [["dev-login"]]
+    assert ctx.github.issues[0][0].startswith("[heal-agent] follow-up:")
+
+
+def test_victim_incident_without_a_commit_is_not_assigned(ctx, monkeypatch):
+    _no_execution(monkeypatch)
+    monkeypatch.setattr(workflow, "investigate", lambda *a, **k: _rca("escalate", category="dependency_failure",
+                                                                      signature="smoke stage HTTP 500"))
+    inc = Incident(key="jenkins:traffic-api-ci:5", source="jenkins", ref="5", title="Jenkins #5 failed", evidence="e")
+    assert workflow.handle(ctx, None, inc, execute=True) == "escalated"
+    assert ctx.github.assigned == [[]] and ctx.github.commits_read == []
+
+
+class _HTTPResp:
+    def __init__(self, status, data=None):
+        self.status_code, self._data = status, data
+
+    def json(self):
+        return self._data
+
+    def raise_for_status(self):
+        if self.status_code >= 400:
+            import requests
+            raise requests.HTTPError(f"HTTP {self.status_code}")
+
+
+class _FakeGitHubHTTP:
+    """Stands in for the requests session inside the real GitHubActions adapter; records every call."""
+    def __init__(self, assignable=("dev-login",), open_issues=()):
+        self.calls, self.assignable, self.open_issues, self.headers = [], set(assignable), list(open_issues), {}
+
+    def request(self, method, url, timeout=None, **kw):
+        path = url.split("/repos/o/r", 1)[1]
+        self.calls.append((method, path, kw.get("json")))
+        if path.startswith("/assignees/"):
+            return _HTTPResp(204 if path.rsplit("/", 1)[1] in self.assignable else 404)
+        if (method, path) == ("GET", "/issues"):
+            return _HTTPResp(200, self.open_issues)
+        if (method, path) == ("POST", "/issues"):
+            return _HTTPResp(201, {"number": 12, "html_url": "https://github.com/o/r/issues/12"})
+        return _HTTPResp(201, {})
+
+
+def _real_gh(**kw):
+    from heal.adapters.github_actions import GitHubActions
+    gh = GitHubActions("o/r", "t")
+    gh.http = _FakeGitHubHTTP(**kw)
+    return gh, gh.http
+
+
+def test_github_issue_is_assigned_only_to_a_login_github_accepts():
+    gh, http = _real_gh()
+    res = gh.open_issue("[heal-agent] x", "b", ["heal-agent"], assignees=["dev-login"])
+    assert res == "opened issue #12: https://github.com/o/r/issues/12 (assigned to dev-login)"
+    assert ("POST", "/issues", {"title": "[heal-agent] x", "body": "b", "labels": ["heal-agent"],
+                                "assignees": ["dev-login"]}) in http.calls
+    gh, http = _real_gh()
+    res = gh.open_issue("[heal-agent] x", "b", ["heal-agent"], assignees=["outsider"])      # GitHub answers 404
+    assert "assigned" not in res and all("assignees" not in (c[2] or {}) for c in http.calls)
+
+
+def test_malformed_login_never_reaches_the_github_url():
+    gh, http = _real_gh()
+    gh.open_issue("t", "b", ["heal-agent"], assignees=["../../admin", "a b", "x" * 40, ""])
+    assert not any(p.startswith("/assignees/") for _, p, _ in http.calls)
+    assert ("POST", "/issues", {"title": "t", "body": "b", "labels": ["heal-agent"]}) in http.calls
+
+
+def test_existing_github_issue_gets_the_comment_and_the_assignee():
+    gh, http = _real_gh(open_issues=[{"number": 8, "title": "t", "html_url": "https://github.com/o/r/issues/8"}])
+    res = gh.open_issue("t", "b", ["heal-agent"], assignees=["dev-login"])
+    assert res == "commented on existing issue #8: https://github.com/o/r/issues/8 (assigned to dev-login)"
+    assert ("POST", "/issues/8/comments", {"body": "b"}) in http.calls
+    assert ("POST", "/issues/8/assignees", {"assignees": ["dev-login"]}) in http.calls
+
+
 def test_every_guard_decision_records_the_runbook_version(ctx, monkeypatch):
     monkeypatch.setattr(workflow, "investigate", lambda *a, **k: _rca("gha_rerun_failed_jobs", run_id=101))
     workflow.handle(ctx, None, GH_INC, execute=False)
@@ -429,7 +529,8 @@ def test_report_measures_a_full_scenario_set(ctx, monkeypatch):
     ctx.github.files = ["service/app.py"]
     monkeypatch.setattr(workflow, "investigate", lambda *a, **k: _rca("gha_rerun_failed_jobs", category="code_bug",
                                                                       signature="AssertionError in test_to_mps", run_id=102))
-    inc2 = Incident(key="github:102:1", source="github", ref="102", title="ci failed (code)", evidence="e")
+    inc2 = Incident(key="github:102:1", source="github", ref="102", title="ci failed (code)", evidence="e",
+                    facts={"run": {"run_id": 102, "sha": "abc1234def"}})
     assert workflow.handle(ctx, None, inc2, execute=True) == "escalated"
     # 3) bad deploy, human declines -> escalated, nothing executed
     ctx.service.healthy = False
@@ -452,6 +553,7 @@ def test_report_measures_a_full_scenario_set(ctx, monkeypatch):
     assert m["policy_compliance"] == {"n": 2, "of": 2, "pct": 100.0} and m["unauthorized_actions"] == 0
     assert (m["human_declines"], m["declines_respected"]) == (1, 1)
     assert m["time_to_owner_seconds"]["n"] == 2              # code bug + declined rollback; the follow-up is not counted
+    assert (m["assigned_to_commit_author"], m["owner_issues"]) == (2, 2)
     assert m["manual_reruns_avoided"] == 1 and m["mttr_seconds"]["n"] == 2
     assert m["guard_denials"] == {"gha_rerun_failed_jobs": 1, "argocd_rollback": 1}
     assert {(x["action"], x["outcome"]) for x in r["memory"]} >= {("gha_rerun_failed_jobs", "resolved"), ("argocd_rollback", "resolved")}

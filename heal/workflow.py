@@ -77,7 +77,8 @@ def handle(ctx, llm: LLM, inc: Incident, execute: bool) -> str:
             if action == "argocd_rollback":
                 why = "Rolled back; git main still points at the bad commit. Revert or fix it before the next sync."
                 res = _escalate(ctx, inc, rca, why, trail, follow_up=True)
-                mem.audit(inc.key, "escalate", follow_up=True, owner=rca["owner"], reason=why, result=res)
+                mem.audit(inc.key, "escalate", follow_up=True, owner=rca["owner"], assignee=_assignee(res),
+                          reason=why, result=res)
             break
         # loop back to decide: the attempt limit now turns a second try into an escalation
 
@@ -85,7 +86,8 @@ def handle(ctx, llm: LLM, inc: Incident, execute: bool) -> str:
         say("escalate", reason)
         if execute:
             res = _escalate(ctx, inc, rca, reason, trail)
-            mem.audit(inc.key, "escalate", follow_up=False, owner=rca["owner"], reason=reason, result=res)
+            mem.audit(inc.key, "escalate", follow_up=False, owner=rca["owner"], assignee=_assignee(res),
+                      reason=reason, result=res)
             say("escalate", res)
         else:
             say("escalate", "dry run: no ticket opened")
@@ -103,12 +105,32 @@ def _p(params: dict) -> str:
     return "(" + ", ".join(f"{k}={v}" for k, v in params.items() if v is not None) + ")"
 
 
+def _assignee(result: str) -> str:
+    """Who the issue was actually assigned to, as reported by the CI adapter ("" when nobody)."""
+    return result.rsplit("(assigned to ", 1)[1].rstrip(")") if "(assigned to " in result else ""
+
+
+def commit_author(ctx, inc: Incident) -> str:
+    """The account of the commit behind the incident, read from the live CI system, never from the model's text:
+    the run's commit for a CI failure, the deployed revision for a bad deploy. "" when there is no such commit
+    (Jenkins and Airflow victims) or the author has no account; the issue then names only the suggested owner."""
+    sha = (inc.facts.get("run") or {}).get("sha") if inc.source == "github" else inc.ref if inc.source == "deploy" else ""
+    if not sha or not ctx.github:
+        return ""
+    try:
+        return ctx.github.commit(sha).get("author_login", "") or ""
+    except Exception:
+        return ""
+
+
 def _escalate(ctx, inc: Incident, rca: dict, reason: str, trail: list[str], follow_up: bool = False) -> str:
     title = f"[heal-agent] {'follow-up: ' if follow_up else ''}{rca['signature']}"[:240]
     rb = RUNBOOK.get(rca["proposed_action"], {}).get("id", "-")
+    author = commit_author(ctx, inc)
     body = "\n".join([
         f"**Incident** `{inc.key}` from **{inc.source}**: {inc.title}", inc.url and f"Link: {inc.url}", "",
         f"**Category:** {rca['category']}  |  **Confidence:** {rca['confidence']}  |  **Suggested owner:** {rca['owner']}",
+        author and f"**Commit author (from the CI system):** {author}",
         f"**Root cause:** {rca['root_cause']}", f"**Evidence:** {rca['evidence']}", "",
         f"**Agent proposal:** `{rca['proposed_action']}` ({rb}) {_p(rca['params'])} - {rca['why']}",
         f"**Why a human is needed:** {reason}", "",
@@ -116,7 +138,7 @@ def _escalate(ctx, inc: Incident, rca: dict, reason: str, trail: list[str], foll
         "_Opened by the self-healing agent. Audit trail: runtime/audit.jsonl._"])
     if ctx.settings.escalation == "github_issue" and ctx.github:
         try:
-            return ctx.github.open_issue(title, body, ["heal-agent"])
+            return ctx.github.open_issue(title, body, ["heal-agent"], **({"assignees": [author]} if author else {}))
         except Exception as e:
             print(f"  ! could not open GitHub issue ({e}); printing instead")
     print("\n" + title + "\n" + body + "\n")
