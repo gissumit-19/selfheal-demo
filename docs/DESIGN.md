@@ -252,8 +252,18 @@ human "no" respected, and guard denials. In GitHub Actions, `heal.yml` uploads t
 
 ## 8. Limitations and next steps
 
-- **Live validation.** The four core systems are exercised in the scenario demo (D3); record the actual results
-  and the report there. The GitLab adapter is tested offline only.
+- **Live validation (28 November 2026, GPT-5.5, Windows 11 + Docker Desktop + kind).** Every §7 scenario ended
+  as expected against the live systems: 11 executed incidents, 7 resolved and validated (6 without a human), 4
+  escalated with an issue; policy compliance 7/7, zero unauthorized actions, all 3 human "no" answers respected;
+  MTTR median 28 s, time to owner median 17 s. Read-only live guard checks denied a re-run on a code change, an
+  out-of-policy action, a rollback on a healthy service, an injected run id, an unreachable Jenkins, and the
+  victims' rebuild/clear after the decline. The lab approvals were given through `AUTO_APPROVE` (yes for the
+  approved rollback, no for the declined one), so the audit names `AUTO_APPROVE` as the approver. The GitLab
+  adapter is tested offline only.
+- **Recall uses the incident title.** Recall runs before the investigation and matches the incident title, not
+  the failure signature, so in the repeat flake the Jenkins incident recalled the earlier fix but the GitHub one
+  matched nothing. Safe (the model can search memory by signature, and the guard's memory rule uses signatures),
+  but recall should run again by signature after the analysis.
 - **Microsoft Teams** approval is designed (Power Automate adaptive card) but not built.
 - **Shared state.** SQLite memory and the JSONL audit file are per machine; a team rollout needs a shared database
   and tamper-evident audit storage.
