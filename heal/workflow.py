@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from heal import actions, approval
 from heal.agent import LLM, investigate
-from heal.policy import RUNBOOK, guard
+from heal.policy import RUNBOOK, RUNBOOK_REF, guard
 from heal.ports import Incident
 from heal.tools import build_tools
 
@@ -25,7 +25,8 @@ def say(step: str, text: str) -> None:
 def handle(ctx, llm: LLM, inc: Incident, execute: bool) -> str:
     mem = ctx.memory
     print(f"\n{inc.key}\n  {inc.title}" + (f"\n  {inc.url}" if inc.url else ""))
-    mem.audit(inc.key, "detect", source=inc.source, title=inc.title)
+    mem.audit(inc.key, "detect", source=inc.source, title=inc.title, mode="execute" if execute else "dry_run",
+              runbook=RUNBOOK_REF)
 
     past = mem.similar(inc.title)
     say("recall", f"{len(past)} similar past incident(s)" + (f", last: {past[0]['action']} -> {past[0]['outcome']}" if past else ""))
@@ -43,7 +44,7 @@ def handle(ctx, llm: LLM, inc: Incident, execute: bool) -> str:
             reason = "the model chose to escalate: " + rca["why"]
             break
         d = guard(action, params, ctx, inc.key, sig)
-        mem.audit(inc.key, "decide", action=action, verdict=d.verdict, reason=d.reason)
+        mem.audit(inc.key, "decide", action=action, params=params, verdict=d.verdict, reason=d.reason, runbook=RUNBOOK_REF)
         say("decide", f"{d.verdict.upper()}: {d.reason}")
         if d.verdict == "deny":
             reason = f"guard denied {action}: {d.reason}"
@@ -52,9 +53,10 @@ def handle(ctx, llm: LLM, inc: Incident, execute: bool) -> str:
             if not execute:
                 outcome, reason = "dry_run", f"would ask a human to approve {action}"
                 break
-            ok = approval.ask(f"{inc.key}: {action} {_p(params)} - {rca['root_cause']}")
-            mem.audit(inc.key, "approval", approved=ok)
-            if not ok:
+            appr = approval.ask(f"{inc.key}: {action} {_p(params)} - {rca['root_cause']}")
+            mem.audit(inc.key, "approval", action=action, approved=bool(appr), by=getattr(appr, "by", "unknown"),
+                      channel=getattr(appr, "channel", "unknown"), detail=getattr(appr, "detail", ""))
+            if not appr:
                 reason = f"human declined {action}"
                 say("approve", "declined")
                 break
@@ -73,15 +75,18 @@ def handle(ctx, llm: LLM, inc: Incident, execute: bool) -> str:
         if ok:
             outcome = "resolved"
             if action == "argocd_rollback":
-                _escalate(ctx, inc, rca, "Rolled back; git main still points at the bad commit. Revert or fix it before the "
-                                         "next sync.", trail, follow_up=True)
+                why = "Rolled back; git main still points at the bad commit. Revert or fix it before the next sync."
+                res = _escalate(ctx, inc, rca, why, trail, follow_up=True)
+                mem.audit(inc.key, "escalate", follow_up=True, owner=rca["owner"], reason=why, result=res)
             break
         # loop back to decide: the attempt limit now turns a second try into an escalation
 
     if outcome == "escalated":
         say("escalate", reason)
         if execute:
-            say("escalate", _escalate(ctx, inc, rca, reason, trail))
+            res = _escalate(ctx, inc, rca, reason, trail)
+            mem.audit(inc.key, "escalate", follow_up=False, owner=rca["owner"], reason=reason, result=res)
+            say("escalate", res)
         else:
             say("escalate", "dry run: no ticket opened")
             outcome = "dry_run"

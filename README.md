@@ -97,12 +97,29 @@ The agent is a CLI, so it fits any CI/CD system:
   Everything else becomes an issue.
 - **Jenkins / GitLab / anything else:** run `python -m heal watch --execute --every 60` as a small service
   (or a cron `scan`). You can also call `handle --source <s> --ref <id>` from a failure webhook or notification.
-- **Approvals:** `heal/approval.py` is one function. Replace it with a Slack or Teams button to approve
-  from chat.
+- **Approvals:** terminal by default, or Slack with `APPROVAL_CHANNEL=slack` (react ✅ / ❌; no answer = no).
+  See [docs/CAPSTONE.md](docs/CAPSTONE.md).
+
+## Capstone additions
+
+Built on top of the reference agent (details, design reasons and limits: [docs/CAPSTONE.md](docs/CAPSTONE.md)):
+
+| Addition | Command / setting |
+|---|---|
+| Versioned runbook, validated at start-up (fail closed), version + hash in every guard decision | `python -m heal runbook` |
+| Guard checks parameter types and formats (no injected run ids / paths) | automatic |
+| Slack approval: ✅ approves, ❌ declines, "no" wins, timeout or Slack down = no; approver recorded | `APPROVAL_CHANNEL=slack` |
+| Escalations written to the audit trail (time to owner becomes measurable) | automatic |
+| Success-criteria report (MTTR, auto-resolution, compliance, unauthorized actions, time to owner) | `python -m heal report --out runtime/report.md` |
+| GitLab CI adapter on the same CIProvider port; guard and workflow unchanged | `CI_PROVIDER=gitlab` |
+| Redaction of newer secret formats (OpenAI `sk-proj-`, Slack, GitLab, private keys, URL credentials) | automatic |
+| 59 more offline tests (76 in total) | `pytest tests` |
 
 ## Adding another tool (GitLab CI, Azure DevOps, Flux, Dagster, ...)
 
-1. Write an adapter with the methods in `heal/ports.py` (e.g. `heal/adapters/gitlab.py`). GitLab's
+GitLab CI is done this way in `heal/adapters/gitlab_ci.py` (see docs/CAPSTONE.md). In general:
+
+1. Write an adapter with the methods in `heal/ports.py` (e.g. `heal/adapters/gitlab_ci.py`). GitLab's
    pipelines/jobs/trace/retry API maps one-to-one onto `CIProvider`.
 2. Build it in `heal/context.py` and add read tools in `heal/tools.py` and a detector in `heal/detect.py`.
 3. Add its actions to `heal/runbook.yaml`, its preconditions in `heal/policy.py` and its execute and
@@ -113,10 +130,11 @@ The agent is a CLI, so it fits any CI/CD system:
 
 ```
 heal/                    the agent
-  adapters/              github_actions.py  jenkins.py  argocd.py  airflow.py  service_probe.py
+  adapters/              github_actions.py  gitlab_ci.py  jenkins.py  argocd.py  airflow.py  service_probe.py
   ports.py               the interfaces adapters implement
-  runbook.yaml           allowed actions, risk, approval, preconditions
-  policy.py              the guard and its live precondition checks
+  runbook.yaml           allowed actions, risk, approval, preconditions (versioned)
+  policy.py              the guard, its live precondition checks, and runbook validation
+  report.py              success measures from the audit trail and memory (python -m heal report)
   agent.py               investigation loop (read-only tools, submit_rca); Anthropic or OpenAI backend
   workflow.py            decide -> approve -> execute -> validate -> escalate -> learn
   detect.py, actions.py, tools.py, memory.py, redact.py, approval.py, __main__.py
@@ -126,5 +144,7 @@ airflow/dags/            traffic_probe_daily
 infra/                   kind config, Argo CD Application, compose; preflight.py, up.py, down.py, update.py, netcheck.py, prepull.py (any OS)
 .github/workflows/       ci.yml (the pipeline), heal.yml (in-pipeline self-healing)
 scenarios.py             cause real failures
-tests/                   offline contract tests for the guard and workflow
+tests/                   offline contract tests: guard and workflow, capstone safety suite, GitLab adapter
+docs/CAPSTONE.md         what the capstone added on top of the reference agent, and why
+docs/DESIGN.md           design write-up (D6): architecture, guardrail decisions, trade-offs, adding a new tool
 ```

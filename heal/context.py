@@ -7,6 +7,7 @@ from dataclasses import dataclass, field
 from heal.adapters.airflow import Airflow
 from heal.adapters.argocd import ArgoCD
 from heal.adapters.github_actions import GitHubActions
+from heal.adapters.gitlab_ci import GitLabCI
 from heal.adapters.jenkins import Jenkins
 from heal.adapters.service_probe import ServiceProbe
 from heal.config import Settings
@@ -17,7 +18,7 @@ from heal.memory import Memory
 class Context:
     settings: Settings
     memory: Memory
-    github: GitHubActions | None = None
+    github: GitHubActions | GitLabCI | None = None   # the CI slot (CIProvider port); CI_PROVIDER picks the adapter
     jenkins: Jenkins | None = None
     argocd: ArgoCD | None = None
     airflow: Airflow | None = None
@@ -27,9 +28,13 @@ class Context:
 
 def build_context(s: Settings) -> Context:
     ctx = Context(settings=s, memory=Memory(s.runtime_dir))
+    if s.ci_provider == "gitlab":
+        ci = (s.gitlab_project and s.gitlab_token, lambda: GitLabCI(s.gitlab_project, s.gitlab_token, s.gitlab_url))
+    else:
+        ci = (s.github_repo and s.github_token,
+              lambda: GitHubActions(s.github_repo, s.github_token, s.github_workflow, s.github_api))
     builders = {
-        "github": (s.github_repo and s.github_token,
-                   lambda: GitHubActions(s.github_repo, s.github_token, s.github_workflow, s.github_api)),
+        "github": ci,
         "jenkins": (s.jenkins_url and s.jenkins_token,
                     lambda: Jenkins(s.jenkins_url, s.jenkins_user, s.jenkins_token, s.jenkins_job)),
         "argocd": (s.argocd_url and (s.argocd_token or s.argocd_password),

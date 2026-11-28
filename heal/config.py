@@ -77,6 +77,12 @@ class Settings:
     github_workflow: str = env("GITHUB_WORKFLOW", "ci.yml")
     github_api: str = env("GITHUB_API_URL", "https://api.github.com")
 
+    # Which CI fills the CI slot: github (default) or gitlab. Same port, same guard checks and runbook action.
+    ci_provider: str = env("CI_PROVIDER", "github").lower()
+    gitlab_url: str = env("GITLAB_URL", "https://gitlab.com")
+    gitlab_project: str = env("GITLAB_PROJECT")                   # e.g. my-group/selfheal-demo
+    gitlab_token: str = env("GITLAB_TOKEN")
+
     # Jenkins
     jenkins_url: str = local_url("JENKINS_URL")
     jenkins_user: str = env("JENKINS_USER", "admin")

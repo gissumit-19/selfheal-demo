@@ -29,7 +29,7 @@ def detect_github(ctx) -> list[Incident]:
     for r in ctx.github.failed_runs(ctx.settings.lookback_hours):
         jobs = ctx.github.failed_jobs(r["run_id"])
         out.append(Incident(key=f"github:{r['run_id']}:{r['run_attempt']}", source="github", ref=str(r["run_id"]),
-                            title=f"GitHub Actions {r['workflow']} failed on {r['branch']} ({r['sha'][:7]})",
+                            title=f"{getattr(ctx.github, 'label', 'GitHub Actions')} {r['workflow']} failed on {r['branch']} ({r['sha'][:7]})",
                             evidence=f"run: {r}\nfailed jobs: {jobs}", url=r["url"], facts={"run": r, "failed_jobs": jobs}))
     return out
 
@@ -77,7 +77,7 @@ def incident_for(ctx, source: str, ref: str) -> Incident:
         r = ctx.github.run(int(ref))
         jobs = ctx.github.failed_jobs(r["run_id"])
         return Incident(key=f"github:{r['run_id']}:{r['run_attempt']}", source="github", ref=ref,
-                        title=f"GitHub Actions {r['workflow']} failed on {r['branch']} ({r['sha'][:7]})",
+                        title=f"{getattr(ctx.github, 'label', 'GitHub Actions')} {r['workflow']} failed on {r['branch']} ({r['sha'][:7]})",
                         evidence=f"run: {r}\nfailed jobs: {jobs}", url=r["url"], facts={"run": r, "failed_jobs": jobs})
     if source == "jenkins":
         b = ctx.jenkins.build(int(ref))

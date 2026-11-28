@@ -3,6 +3,10 @@ from __future__ import annotations
 
 import time
 
+# Actions with both an executor and a validator below. The runbook loader refuses any action not listed here,
+# so a runbook can never allow something the agent cannot also verify.
+SUPPORTED = ("gha_rerun_failed_jobs", "jenkins_rebuild", "argocd_rollback", "airflow_clear_failed")
+
 
 def execute(action: str, p: dict, ctx) -> tuple[str, dict]:
     """Run the action. Returns (result text, state needed to validate it)."""
